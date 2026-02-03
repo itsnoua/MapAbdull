@@ -1,4 +1,5 @@
 // tools/seed.mjs
+// سكربت لرفع بيانات منشآت الإيواء من CSV إلى Supabase
 import fs from "fs";
 import path from "path";
 import { createClient } from "@supabase/supabase-js";
@@ -18,9 +19,28 @@ const sb = createClient(SUPABASE_URL, SERVICE_ROLE, {
   auth: { persistSession: false },
 });
 
-function readJson(relPath) {
-  const p = path.resolve(process.cwd(), relPath);
-  return JSON.parse(fs.readFileSync(p, "utf-8"));
+function parseCSV(csvText) {
+  const lines = csvText.split("\n").filter(line => line.trim());
+  if (lines.length === 0) return [];
+
+  // أول سطر هو العناوين
+  const headers = lines[0].split(",").map(h => h.trim());
+
+  const rows = [];
+  for (let i = 1; i < lines.length; i++) {
+    const values = lines[i].split(",");
+    const row = {};
+    headers.forEach((header, index) => {
+      row[header] = values[index]?.trim() || "";
+    });
+    rows.push(row);
+  }
+  return rows;
+}
+
+function toNumber(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
 }
 
 function chunk(arr, size) {
@@ -29,70 +49,60 @@ function chunk(arr, size) {
   return out;
 }
 
-function toNumber(v) {
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-}
-
 async function main() {
-  // نفس مسارك الحالي
-  const zonesGJ = readJson("public/data/zones.geojson");
-  const pointsGJ = readJson("public/data/points.geojson");
+  // قراءة ملف CSV
+  const csvPath = path.resolve(process.cwd(), "public/data/كامل منشأت الايواء.csv");
+  const csvText = fs.readFileSync(csvPath, "utf-8");
+  const csvRows = parseCSV(csvText);
 
-  const zones = zonesGJ.features.map((f) => {
-    const props = f.properties || {};
-    const zone_id = String(props.ZoneID ?? "").trim();
-    const zone_name = String(props.ZoneName ?? props.Name ?? "").trim();
+  console.log(`📄 Found ${csvRows.length} rows in CSV`);
 
-    if (!zone_id) throw new Error("Zone without ZoneID found");
+  // تحويل البيانات للصيغة المطلوبة
+  const facilities = csvRows.map((row, index) => {
+    const x = toNumber(row["X"]);
+    const y = toNumber(row["Y"]);
+
+    // تخطي الصفوف بدون إحداثيات
+    if (x === null || y === null) {
+      console.log(`⚠️ Row ${index + 1} skipped: missing coordinates`);
+      return null;
+    }
 
     return {
-      zone_id,
-      zone_name: zone_name || null,
-      props,
-      geojson: f.geometry, // نخزن geometry فقط
+      name_ar: row["اسم المنشأة العربي"] || null,
+      municipality: row["البلدية"] || null,
+      certificate_no: String(row["رقم الشهادة"] || ""), // نص لتجنب التحويل العلمي
+      created_date: row["تاريخ انشاء المنشأة"] || null,
+      url: row["الرابط"] === "الرابط" ? null : (row["الرابط"] || null),
+      x: x,
+      y: y,
     };
-  });
+  }).filter(Boolean);
 
-  // في ملف points عندك key اسمه "lng\n" !!!
-  const points = pointsGJ.features.map((f) => {
-    const props = f.properties || {};
-    const point_id = String(props.PointID ?? "").trim();
-    const zone_id = String(props.ZoneID ?? "").trim();
+  console.log(`✅ Valid facilities: ${facilities.length}`);
 
-    const lat = toNumber(props.lat);
-    const lng = toNumber(props["lng\n"]); // انتبهي هنا
+  // رفع البيانات على دفعات
+  let uploaded = 0;
+  for (const batch of chunk(facilities, 200)) {
+    const { error } = await sb
+      .from("shelter_facilities")
+      .upsert(batch, { onConflict: "id" });
 
-    if (!point_id) throw new Error("Point without PointID found");
-    if (!zone_id) throw new Error(`Point ${point_id} missing ZoneID`);
-    if (lat === null || lng === null)
-      throw new Error(`Point ${point_id} has invalid lat/lng`);
-
-    return { point_id, zone_id, lat, lng, props };
-  });
-
-  console.log(`Zones: ${zones.length} Points: ${points.length}`);
-
-  // 1) Upsert zones
-  for (const c of chunk(zones, 200)) {
-    const { error } = await sb.from("zones").upsert(c, { onConflict: "zone_id" });
-    if (error) throw error;
+    if (error) {
+      console.error("❌ Upload error:", error);
+      throw error;
+    }
+    uploaded += batch.length;
+    console.log(`📤 Uploaded ${uploaded}/${facilities.length}`);
   }
-  console.log("✅ Zones upserted:", zones.length);
 
-  // 2) Insert points (onConflict update)
-  for (const c of chunk(points, 500)) {
-    const { error } = await sb.from("points").upsert(c, { onConflict: "point_id" });
-    if (error) throw error;
-  }
-  console.log("✅ Points upserted:", points.length);
+  // التحقق من البيانات
+  const { count } = await sb
+    .from("shelter_facilities")
+    .select("*", { count: "exact", head: true });
 
-  // Verify data persisted
-  const { count: zoneCount } = await sb.from("zones").select("*", { count: "exact", head: true });
-  const { count: pointCount } = await sb.from("points").select("*", { count: "exact", head: true });
-  console.log(`📊 Database now has: ${zoneCount} zones, ${pointCount} points`);
-
-  console.log("🎉 Done seeding");
+  console.log(`📊 Database now has: ${count} facilities`);
+  console.log("🎉 Done seeding!");
 }
 
 main().catch((e) => {

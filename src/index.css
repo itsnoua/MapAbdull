@@ -47,7 +47,7 @@ body {
   min-width: 320px;
   min-height: 100vh;
   background-color: var(--bg-darker);
-  overflow: hidden;
+  overflow: auto;
 }
 
 /* Glassmorphism utility */
@@ -88,4 +88,59 @@ body {
 /* RTL Support for Arabic */
 [dir="rtl"] {
   text-align: right;
+}
+
+/* ===================== */
+/* Mobile Optimizations  */
+/* ===================== */
+@media (max-width: 768px) {
+  :root {
+    /* Slightly smaller base for mobile */
+    font-size: 15px;
+  }
+
+  /* Prevent zoom on input focus (iOS) */
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  /* Better touch targets */
+  button,
+  a,
+  [role="button"] {
+    min-height: 44px;
+  }
+
+  /* Smooth scrolling on iOS */
+  .sheet-content,
+  .panel-content {
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* Small phones */
+@media (max-width: 375px) {
+  :root {
+    font-size: 14px;
+  }
+}
+
+/* Landscape mode on mobile */
+@media (max-width: 768px) and (orientation: landscape) {
+  .sheet {
+    max-height: 95vh;
+  }
+
+  .top-stats {
+    padding: 8px 16px;
+  }
+}
+
+/* Safe area for notched phones */
+@supports (padding: env(safe-area-inset-bottom)) {
+  .sheet {
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  }
 }
